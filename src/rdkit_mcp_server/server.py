@@ -6,12 +6,10 @@ from pathlib import Path
 from typing import Any, Literal
 
 from mcp.server.fastmcp import FastMCP
-from starlette.responses import JSONResponse
 from starlette.requests import Request
-from starlette.routing import Mount
-from starlette.staticfiles import StaticFiles
+from starlette.responses import FileResponse, JSONResponse
 
-from rdkit_mcp_server.chem3d import build_3d_payload
+from rdkit_mcp_server.chem3d import RDKIT_AVAILABLE, build_3d_payload
 
 logger = logging.getLogger(__name__)
 HOST = os.getenv("RDKIT_MCP_HOST", "127.0.0.1")
@@ -56,16 +54,17 @@ VIEWER_BASE_URL = os.getenv(
 )
 VIEWER_MAX_FILES = _parse_optional_int_env("RDKIT_MCP_VIEWER_MAX_FILES", 500)
 VIEWER_TTL_SECONDS = _parse_optional_int_env("RDKIT_MCP_VIEWER_TTL_SECONDS", 86400)
+_VIEWER_MEDIA_TYPES = {
+    ".html": "text/html; charset=utf-8",
+    ".mol": "chemical/x-mdl-molfile",
+    ".sdf": "chemical/x-mdl-sdfile",
+}
 
 mcp = FastMCP(
     "rdkit-3d-mcp",
     host=HOST,
     port=PORT,
     sse_path=SSE_PATH,
-)
-# FastMCP has route decorators but no public static mount helper.
-mcp._custom_starlette_routes.append(  # type: ignore[attr-defined]
-    Mount("/viewer", app=StaticFiles(directory=str(VIEWER_DIR), check_dir=False))
 )
 
 
@@ -129,7 +128,24 @@ def build_3d_structure(
 
 @mcp.custom_route("/health", methods=["GET"])
 async def health(_: Request) -> JSONResponse:
-    return JSONResponse({"status": "ok"})
+    if not RDKIT_AVAILABLE:
+        return JSONResponse({"status": "degraded", "rdkit": "missing"}, status_code=503)
+    return JSONResponse({"status": "ok", "rdkit": "available"})
+
+
+@mcp.custom_route("/viewer/{filename:path}", methods=["GET"])
+async def read_viewer_file(_: Request, filename: str) -> JSONResponse | FileResponse:
+    requested_file = (VIEWER_DIR / filename).resolve(strict=False)
+    if not requested_file.is_relative_to(VIEWER_DIR):
+        return JSONResponse({"error": "invalid path"}, status_code=400)
+
+    suffix = requested_file.suffix.lower()
+    media_type = _VIEWER_MEDIA_TYPES.get(suffix)
+    if media_type is None:
+        return JSONResponse({"error": "file type not supported"}, status_code=404)
+    if not requested_file.exists() or not requested_file.is_file():
+        return JSONResponse({"error": "file not found"}, status_code=404)
+    return FileResponse(str(requested_file), media_type=media_type)
 
 
 def main() -> None:

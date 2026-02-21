@@ -1,11 +1,18 @@
 from __future__ import annotations
 
+import contextlib
+import html
 import json
 import logging
 import time
 import uuid
 from pathlib import Path
 from typing import Literal
+
+try:
+    import fcntl  # type: ignore[attr-defined]
+except ImportError:  # pragma: no cover
+    fcntl = None  # type: ignore[assignment]
 
 try:
     from rdkit import Chem
@@ -112,9 +119,10 @@ def _generate_3d_molecule(
     status = AllChem.EmbedMolecule(working_mol, params)
 
     if status != 0:
-        status = AllChem.EmbedMolecule(
-            working_mol, randomSeed=int(random_seed), useRandomCoords=True
-        )
+        fallback_params = AllChem.ETKDGv3()
+        fallback_params.randomSeed = int(random_seed)
+        fallback_params.useRandomCoords = True
+        status = AllChem.EmbedMolecule(working_mol, fallback_params)
     if status != 0:
         raise ValueError("RDKit failed to generate a 3D conformer for this molecule.")
 
@@ -159,17 +167,19 @@ def _build_viewer_html(
     legend_entries: list[dict[str, str]],
 ) -> str:
     serialized_mol = json.dumps(mol_block_3d)
-    escaped_title = json.dumps(title)
-    escaped_mol_download_url = json.dumps(mol_download_url)
-    escaped_sdf_download_url = json.dumps(sdf_download_url)
-    escaped_render_style = json.dumps(render_style)
+    serialized_title = json.dumps(title)
+    serialized_mol_download_url = json.dumps(mol_download_url)
+    serialized_sdf_download_url = json.dumps(sdf_download_url)
+    serialized_render_style = json.dumps(render_style)
+    escaped_mol_download_url = html.escape(mol_download_url, quote=True)
+    escaped_sdf_download_url = html.escape(sdf_download_url, quote=True)
     escaped_surface_opacity = float(surface_opacity)
     legend_html = "".join(
         [
             (
                 '<div class="legend-item">'
-                f'<span class="swatch" style="background: {item["color"]}"></span>'
-                f'<span>{item["symbol"]}</span>'
+                f'<span class="swatch" style="background: {html.escape(item["color"], quote=True)}"></span>'
+                f'<span>{html.escape(item["symbol"])}</span>'
                 "</div>"
             )
             for item in legend_entries
@@ -388,8 +398,8 @@ def _build_viewer_html(
         <input id="labels-toggle" type="checkbox" />
       </div>
       <div class="control-row">
-        <a id="download-mol" href={escaped_mol_download_url} download>Download MOL</a>
-        <a id="download-sdf" href={escaped_sdf_download_url} download>Download SDF</a>
+        <a id="download-mol" href="{escaped_mol_download_url}" download>Download MOL</a>
+        <a id="download-sdf" href="{escaped_sdf_download_url}" download>Download SDF</a>
       </div>
       <div class="control-row measurement-row">
         <button id="measurement-distance" type="button" class="mode-button">Distance</button>
@@ -411,10 +421,10 @@ def _build_viewer_html(
   </div>
   <script>
     const molBlock = {serialized_mol};
-    const title = {escaped_title};
-    const molDownloadUrl = {escaped_mol_download_url};
-    const sdfDownloadUrl = {escaped_sdf_download_url};
-    const initialRenderStyle = {escaped_render_style};
+    const title = {serialized_title};
+    const molDownloadUrl = {serialized_mol_download_url};
+    const sdfDownloadUrl = {serialized_sdf_download_url};
+    const initialRenderStyle = {serialized_render_style};
     const initialSurfaceVisible = {str(show_surface).lower()};
     const surfaceOpacity = {escaped_surface_opacity};
     const showAtomLabels = {str(show_atom_labels).lower()};
@@ -1005,6 +1015,31 @@ def _remove_viewer_bundle(
     return removed_count
 
 
+@contextlib.contextmanager
+def _cleanup_lock(viewer_dir: Path):
+    lock_file_path = viewer_dir / ".cleanup.lock"
+    lock_file_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_file_path.open("a+", encoding="utf-8") as lock_file:
+        if fcntl is not None:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            if fcntl is not None:
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
+
+def _sorted_html_files(viewer_dir: Path) -> list[Path]:
+    files_with_mtime: list[tuple[float, Path]] = []
+    for file_path in viewer_dir.glob("*.html"):
+        try:
+            files_with_mtime.append((file_path.stat().st_mtime, file_path))
+        except FileNotFoundError:
+            continue
+    files_with_mtime.sort(key=lambda item: item[0])
+    return [file_path for _, file_path in files_with_mtime]
+
+
 def _cleanup_viewer_files(
     viewer_dir: Path,
     viewer_max_files: int | None,
@@ -1012,39 +1047,45 @@ def _cleanup_viewer_files(
     protected: set[str] | None = None,
 ) -> None:
     protected = protected or set()
-    html_files = sorted(viewer_dir.glob("*.html"), key=lambda p: p.stat().st_mtime)
     removed_count = 0
-    now = time.time()
 
-    if viewer_ttl_seconds is not None:
-        for file_path in list(html_files):
-            if file_path.name in protected:
-                continue
-            file_age = now - file_path.stat().st_mtime
-            if file_age > viewer_ttl_seconds:
+    with _cleanup_lock(viewer_dir):
+        html_files = _sorted_html_files(viewer_dir)
+        now = time.time()
+
+        if viewer_ttl_seconds is not None:
+            for file_path in list(html_files):
+                if file_path.name in protected:
+                    continue
+                try:
+                    file_age = now - file_path.stat().st_mtime
+                except FileNotFoundError:
+                    html_files.remove(file_path)
+                    continue
+                if file_age > viewer_ttl_seconds:
+                    removed_count += _remove_viewer_bundle(
+                        viewer_dir=viewer_dir, stem=file_path.stem, protected=protected
+                    )
+                    html_files.remove(file_path)
+
+        if viewer_max_files is not None and len(html_files) > viewer_max_files:
+            for file_path in list(html_files):
+                if len(html_files) <= viewer_max_files:
+                    break
+                if file_path.name in protected:
+                    continue
                 removed_count += _remove_viewer_bundle(
                     viewer_dir=viewer_dir, stem=file_path.stem, protected=protected
                 )
                 html_files.remove(file_path)
 
-    if viewer_max_files is not None and len(html_files) > viewer_max_files:
-        for file_path in list(html_files):
-            if len(html_files) <= viewer_max_files:
-                break
-            if file_path.name in protected:
+        for orphan in list(viewer_dir.glob("*.mol")) + list(viewer_dir.glob("*.sdf")):
+            if orphan.name in protected:
                 continue
-            removed_count += _remove_viewer_bundle(
-                viewer_dir=viewer_dir, stem=file_path.stem, protected=protected
-            )
-            html_files.remove(file_path)
-
-    for orphan in list(viewer_dir.glob("*.mol")) + list(viewer_dir.glob("*.sdf")):
-        if orphan.name in protected:
-            continue
-        html_pair = viewer_dir / f"{orphan.stem}.html"
-        if not html_pair.exists():
-            orphan.unlink(missing_ok=True)
-            removed_count += 1
+            html_pair = viewer_dir / f"{orphan.stem}.html"
+            if not html_pair.exists():
+                orphan.unlink(missing_ok=True)
+                removed_count += 1
 
     if removed_count:
         logger.info("cleaned %s old viewer files from %s", removed_count, viewer_dir)
