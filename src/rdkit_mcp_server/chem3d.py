@@ -209,7 +209,7 @@ def _build_viewer_html(
     }}
     #overlay-panel {{
       position: absolute;
-      top: 12px;
+      top: 46px;
       left: 12px;
       z-index: 9;
       background: rgba(255, 255, 255, 0.95);
@@ -219,6 +219,22 @@ def _build_viewer_html(
       padding: 10px;
       min-width: 220px;
       font-size: 12px;
+    }}
+    #panel-toggle {{
+      position: absolute;
+      top: 12px;
+      left: 12px;
+      z-index: 10;
+      border: 1px solid #cbd5e1;
+      background: rgba(255, 255, 255, 0.96);
+      border-radius: 8px;
+      padding: 4px 8px;
+      cursor: pointer;
+      font-size: 12px;
+      box-shadow: 0 6px 16px rgba(15, 23, 42, 0.12);
+    }}
+    #panel-toggle:hover {{
+      background: #e2e8f0;
     }}
     .control-row {{
       display: flex;
@@ -346,6 +362,7 @@ def _build_viewer_html(
   </header>
   <div id="viewer-wrap">
     <div id="viewer"></div>
+    <button id="panel-toggle" type="button">Hide Panel</button>
     <div id="overlay-panel">
       <div class="control-row">
         <label for="representation-select">Representation</label>
@@ -413,6 +430,8 @@ def _build_viewer_html(
 
 
     const hoverStatus = document.getElementById("hover-status");
+    const overlayPanel = document.getElementById("overlay-panel");
+    const panelToggleButton = document.getElementById("panel-toggle");
     const representationSelect = document.getElementById("representation-select");
     const surfaceToggle = document.getElementById("surface-toggle");
     const labelsToggle = document.getElementById("labels-toggle");
@@ -463,6 +482,7 @@ def _build_viewer_html(
       shapes: [],
       labels: [],
     }};
+    let panelVisible = true;
 
     function pointOf(atom) {{
       return {{
@@ -548,6 +568,12 @@ def _build_viewer_html(
 
     function setMeasurementStatus(text) {{
       measurementStatus.textContent = text;
+    }}
+
+    function setPanelVisibility(visible) {{
+      panelVisible = visible;
+      overlayPanel.style.display = panelVisible ? "block" : "none";
+      panelToggleButton.textContent = panelVisible ? "Hide Panel" : "Show Panel";
     }}
 
     function clearSelectionState() {{
@@ -873,8 +899,12 @@ def _build_viewer_html(
     angleButton.addEventListener("click", () => startMeasurementMode("angle"));
     dihedralButton.addEventListener("click", () => startMeasurementMode("dihedral"));
     clearMeasurementButton.addEventListener("click", clearMeasurements);
+    panelToggleButton.addEventListener("click", () => {{
+      setPanelVisibility(!panelVisible);
+    }});
 
     hoverStatus.textContent = "Hover (and click) an atom to inspect element and coordinates";
+    setPanelVisibility(true);
     refreshModeButtons();
     setMeasurementStatus(modeInstruction[measurementState.mode]);
     applyRepresentation();

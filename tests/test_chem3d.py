@@ -123,8 +123,11 @@ def test_build_3d_payload_includes_measurement_controls(tmp_path: Path) -> None:
     assert 'id="measurement-angle"' in html_text
     assert 'id="measurement-dihedral"' in html_text
     assert 'id="measurement-clear"' in html_text
+    assert 'id="panel-toggle"' in html_text
+    assert "Hide Panel" in html_text
     assert "setClickable" in html_text
     assert "measurementState" in html_text
+    assert "setPanelVisibility" in html_text
 
 
 def test_build_3d_payload_rejects_invalid_surface_opacity(tmp_path: Path) -> None:
