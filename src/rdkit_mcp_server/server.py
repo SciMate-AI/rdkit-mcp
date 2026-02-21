@@ -134,7 +134,8 @@ async def health(_: Request) -> JSONResponse:
 
 
 @mcp.custom_route("/viewer/{filename:path}", methods=["GET"])
-async def read_viewer_file(_: Request, filename: str) -> JSONResponse | FileResponse:
+async def read_viewer_file(request: Request) -> JSONResponse | FileResponse:
+    filename = str(request.path_params.get("filename", ""))
     requested_file = (VIEWER_DIR / filename).resolve(strict=False)
     if not requested_file.is_relative_to(VIEWER_DIR):
         return JSONResponse({"error": "invalid path"}, status_code=400)
@@ -150,7 +151,13 @@ async def read_viewer_file(_: Request, filename: str) -> JSONResponse | FileResp
 
 def main() -> None:
     VIEWER_DIR.mkdir(parents=True, exist_ok=True)
-    mcp.run(transport="sse")
+    transport = os.getenv("RDKIT_MCP_TRANSPORT", "sse").strip().lower()
+    allowed_transports = {"sse", "streamable-http", "stdio"}
+    if transport not in allowed_transports:
+        raise ValueError(
+            "RDKIT_MCP_TRANSPORT must be one of: sse, streamable-http, stdio."
+        )
+    mcp.run(transport=transport)
 
 
 if __name__ == "__main__":

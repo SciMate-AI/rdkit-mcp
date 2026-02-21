@@ -6,7 +6,12 @@ import pytest
 
 pytest.importorskip("rdkit")
 
-from rdkit_mcp_server.chem3d import build_3d_payload, parse_molecule_input
+from rdkit_mcp_server.chem3d import (
+    _ELEMENT_COLORS,
+    _build_legend_entries,
+    build_3d_payload,
+    parse_molecule_input,
+)
 
 
 def test_parse_smiles_input() -> None:
@@ -43,6 +48,36 @@ def test_parse_rejects_empty_input() -> None:
 def test_parse_rejects_invalid_smiles() -> None:
     with pytest.raises(ValueError, match="Unable to parse molecule as SMILES"):
         parse_molecule_input("not-a-smiles", input_format="smiles")
+
+
+def test_element_palette_covers_common_medicinal_elements() -> None:
+    required_symbols = {
+        "Se",
+        "Si",
+        "B",
+        "Mg",
+        "Fe",
+        "Zn",
+        "Na",
+        "K",
+        "Pd",
+        "Pt",
+    }
+    assert required_symbols.issubset(_ELEMENT_COLORS.keys())
+
+
+@pytest.mark.parametrize(
+    ("smiles", "symbol"),
+    [
+        ("C[Si](C)(C)C", "Si"),
+        ("C[Se]C", "Se"),
+        ("[Zn+2]", "Zn"),
+    ],
+)
+def test_legend_entries_use_extended_palette(smiles: str, symbol: str) -> None:
+    mol, _ = parse_molecule_input(smiles, input_format="smiles")
+    legend = {entry["symbol"]: entry["color"] for entry in _build_legend_entries(mol)}
+    assert legend[symbol] == _ELEMENT_COLORS[symbol]
 
 
 def test_build_3d_payload_and_viewer_file(tmp_path: Path) -> None:
