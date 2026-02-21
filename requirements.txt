@@ -1,0 +1,6 @@
+mcp>=1.0.0
+rdkit>=2024.3.5
+starlette>=0.37.0
+uvicorn>=0.30.0
+pytest>=8.2.0
+
