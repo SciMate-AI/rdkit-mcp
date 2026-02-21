@@ -110,6 +110,23 @@ def test_build_3d_payload_with_labels_and_legend(tmp_path: Path) -> None:
     assert "O" in html_text
 
 
+def test_build_3d_payload_includes_measurement_controls(tmp_path: Path) -> None:
+    payload = build_3d_payload(
+        molecule_input="CCO",
+        input_format="smiles",
+        viewer_dir=tmp_path,
+        viewer_base_url="http://127.0.0.1:8000/viewer",
+    )
+
+    html_text = Path(payload["viewer_file_path"]).read_text(encoding="utf-8")
+    assert 'id="measurement-distance"' in html_text
+    assert 'id="measurement-angle"' in html_text
+    assert 'id="measurement-dihedral"' in html_text
+    assert 'id="measurement-clear"' in html_text
+    assert "setClickable" in html_text
+    assert "measurementState" in html_text
+
+
 def test_build_3d_payload_rejects_invalid_surface_opacity(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="surface_opacity"):
         build_3d_payload(

@@ -6,7 +6,7 @@
 - 本地可打开的 3D 可视化页面链接（`viewer_url`）
 - 可直接下载的 `MolBlock(.mol)` 与 `SDF(.sdf)` 链接
 - 分子基础信息（分子式、精确质量、canonical SMILES 等）
-- 交互式可视化控件（表示切换、VDW 表面、标签开关、MOL/SDF 下载、PNG 导出、悬停原子信息）
+- 交互式可视化控件（表示切换、VDW 表面、标签开关、MOL/SDF 下载、PNG 导出、悬停原子信息、Distance/Angle/Dihedral 测量）
 
 ## 1. 环境要求
 
@@ -141,6 +141,7 @@ PYTHONPATH=src pytest -q
 - 页面左上角有控制面板，可直接切换 `Ball+Stick/Stick/Sphere`，并可开启 VDW 表面。
 - `Download MOL / Download SDF` 可直接下载结构文件。
 - `Export PNG` 可导出当前视角截图。
+- `Distance / Angle / Dihedral` 支持点选原子测量，`Clear` 清空当前测量结果。
 
 4. RDKit 安装报错
 - 优先使用 conda-forge 安装 RDKit，再执行 `pip install -e .`。

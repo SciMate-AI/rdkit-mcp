@@ -244,6 +244,20 @@ def _build_viewer_html(
     .control-row button:hover {{
       background: #e2e8f0;
     }}
+    .control-row.measurement-row {{
+      flex-wrap: wrap;
+      justify-content: flex-start;
+      gap: 6px;
+    }}
+    .mode-button {{
+      min-width: 72px;
+    }}
+    .mode-button.active {{
+      background: #dbeafe;
+      border-color: #60a5fa;
+      color: #1e3a8a;
+      font-weight: 600;
+    }}
     .control-row a {{
       border: 1px solid #cbd5e1;
       background: #f8fafc;
@@ -302,6 +316,13 @@ def _build_viewer_html(
       border: 1px solid #94a3b8;
       display: inline-block;
     }}
+    #measurement-status {{
+      margin-top: 8px;
+      padding-top: 8px;
+      border-top: 1px solid #e2e8f0;
+      color: #334155;
+      line-height: 1.35;
+    }}
     #hover-status {{
       position: absolute;
       left: 12px;
@@ -353,10 +374,17 @@ def _build_viewer_html(
         <a id="download-mol" href={escaped_mol_download_url} download>Download MOL</a>
         <a id="download-sdf" href={escaped_sdf_download_url} download>Download SDF</a>
       </div>
+      <div class="control-row measurement-row">
+        <button id="measurement-distance" type="button" class="mode-button">Distance</button>
+        <button id="measurement-angle" type="button" class="mode-button">Angle</button>
+        <button id="measurement-dihedral" type="button" class="mode-button">Dihedral</button>
+        <button id="measurement-clear" type="button">Clear</button>
+      </div>
       <div class="control-row">
         <button id="reset-view" type="button">Reset View</button>
         <button id="download-png" type="button">Export PNG</button>
       </div>
+      <div id="measurement-status">Distance mode: pick 2 atoms.</div>
     </div>
     <div id="legend">
       <span>Legend</span>
@@ -394,6 +422,11 @@ def _build_viewer_html(
     const downloadSdfLink = document.getElementById("download-sdf");
     const stickRadiusSlider = document.getElementById("stick-radius-slider");
     const stickRadiusValue = document.getElementById("stick-radius-value");
+    const distanceButton = document.getElementById("measurement-distance");
+    const angleButton = document.getElementById("measurement-angle");
+    const dihedralButton = document.getElementById("measurement-dihedral");
+    const clearMeasurementButton = document.getElementById("measurement-clear");
+    const measurementStatus = document.getElementById("measurement-status");
 
     representationSelect.value = initialRenderStyle;
     surfaceToggle.checked = initialSurfaceVisible;
@@ -401,6 +434,339 @@ def _build_viewer_html(
     downloadButton.style.display = allowExportPng ? "inline-block" : "none";
     downloadMolLink.href = molDownloadUrl;
     downloadSdfLink.href = sdfDownloadUrl;
+
+    const modeRequirements = {{
+      distance: 2,
+      angle: 3,
+      dihedral: 4,
+    }};
+    const modeInstruction = {{
+      distance: "Distance mode: pick 2 atoms.",
+      angle: "Angle mode: pick 3 atoms (2nd atom is vertex).",
+      dihedral: "Dihedral mode: pick 4 atoms.",
+    }};
+    const modeDisplayName = {{
+      distance: "Distance",
+      angle: "Angle",
+      dihedral: "Dihedral",
+    }};
+    const measurementButtons = {{
+      distance: distanceButton,
+      angle: angleButton,
+      dihedral: dihedralButton,
+    }};
+    const measurementState = {{
+      mode: "distance",
+      selectedAtoms: [],
+      selectedIds: new Set(),
+      selectionMarkers: [],
+      shapes: [],
+      labels: [],
+    }};
+
+    function pointOf(atom) {{
+      return {{
+        x: Number(atom.x),
+        y: Number(atom.y),
+        z: Number(atom.z),
+      }};
+    }}
+
+    function atomKey(atom) {{
+      if (atom.serial !== undefined && atom.serial !== null) {{
+        return `serial:${{atom.serial}}`;
+      }}
+      if (atom.index !== undefined && atom.index !== null) {{
+        return `index:${{atom.index}}`;
+      }}
+      return `coord:${{Number(atom.x).toFixed(3)}}:${{Number(atom.y).toFixed(3)}}:${{Number(atom.z).toFixed(3)}}`;
+    }}
+
+    function atomDisplay(atom) {{
+      const idx = atom.index ?? atom.serial;
+      if (idx === undefined || idx === null) {{
+        return atom.elem;
+      }}
+      const number = Number(idx);
+      if (Number.isFinite(number)) {{
+        return `${{atom.elem}}${{number + 1}}`;
+      }}
+      return `${{atom.elem}}${{idx}}`;
+    }}
+
+    function dot(a, b) {{
+      return a.x * b.x + a.y * b.y + a.z * b.z;
+    }}
+
+    function norm(v) {{
+      return Math.sqrt(dot(v, v));
+    }}
+
+    function cross(a, b) {{
+      return {{
+        x: a.y * b.z - a.z * b.y,
+        y: a.z * b.x - a.x * b.z,
+        z: a.x * b.y - a.y * b.x,
+      }};
+    }}
+
+    function subtract(a, b) {{
+      return {{
+        x: a.x - b.x,
+        y: a.y - b.y,
+        z: a.z - b.z,
+      }};
+    }}
+
+    function add(a, b) {{
+      return {{
+        x: a.x + b.x,
+        y: a.y + b.y,
+        z: a.z + b.z,
+      }};
+    }}
+
+    function scale(v, s) {{
+      return {{
+        x: v.x * s,
+        y: v.y * s,
+        z: v.z * s,
+      }};
+    }}
+
+    function clamp(value, min, max) {{
+      return Math.max(min, Math.min(max, value));
+    }}
+
+    function midpoint(a, b) {{
+      return {{
+        x: (a.x + b.x) / 2,
+        y: (a.y + b.y) / 2,
+        z: (a.z + b.z) / 2,
+      }};
+    }}
+
+    function setMeasurementStatus(text) {{
+      measurementStatus.textContent = text;
+    }}
+
+    function clearSelectionState() {{
+      measurementState.selectedAtoms = [];
+      measurementState.selectedIds = new Set();
+    }}
+
+    function removeMeasurementGraphics() {{
+      measurementState.selectionMarkers.forEach((shape) => viewer.removeShape(shape));
+      measurementState.shapes.forEach((shape) => viewer.removeShape(shape));
+      measurementState.labels.forEach((label) => viewer.removeLabel(label));
+      measurementState.selectionMarkers = [];
+      measurementState.shapes = [];
+      measurementState.labels = [];
+    }}
+
+    function refreshModeButtons() {{
+      Object.entries(measurementButtons).forEach(([mode, button]) => {{
+        button.classList.toggle("active", mode === measurementState.mode);
+      }});
+    }}
+
+    function startMeasurementMode(mode) {{
+      measurementState.mode = mode;
+      clearSelectionState();
+      removeMeasurementGraphics();
+      refreshModeButtons();
+      setMeasurementStatus(modeInstruction[mode]);
+      viewer.render();
+    }}
+
+    function clearMeasurements() {{
+      clearSelectionState();
+      removeMeasurementGraphics();
+      setMeasurementStatus(modeInstruction[measurementState.mode]);
+      viewer.render();
+    }}
+
+    function addSelectionMarker(atom) {{
+      const p = pointOf(atom);
+      const marker = viewer.addSphere({{
+        center: p,
+        radius: 0.18,
+        color: "#2563eb",
+        alpha: 0.65,
+      }});
+      measurementState.selectionMarkers.push(marker);
+    }}
+
+    function calculateDistance(a, b) {{
+      const delta = subtract(a, b);
+      return norm(delta);
+    }}
+
+    function calculateAngle(a, b, c) {{
+      const ba = subtract(a, b);
+      const bc = subtract(c, b);
+      const denom = norm(ba) * norm(bc);
+      if (denom === 0) {{
+        return 0;
+      }}
+      const cosine = clamp(dot(ba, bc) / denom, -1, 1);
+      return Math.acos(cosine) * 180 / Math.PI;
+    }}
+
+    function calculateDihedral(a, b, c, d) {{
+      const b0 = subtract(b, a);
+      const b1 = subtract(c, b);
+      const b2 = subtract(d, c);
+      const b1Norm = norm(b1);
+      if (b1Norm === 0) {{
+        return 0;
+      }}
+      const b1Unit = scale(b1, 1 / b1Norm);
+      const v = subtract(b0, scale(b1Unit, dot(b0, b1Unit)));
+      const w = subtract(b2, scale(b1Unit, dot(b2, b1Unit)));
+      const x = dot(v, w);
+      const y = dot(cross(b1Unit, v), w);
+      return Math.atan2(y, x) * 180 / Math.PI;
+    }}
+
+    function finalizeDistanceMeasurement(atoms) {{
+      const p1 = pointOf(atoms[0]);
+      const p2 = pointOf(atoms[1]);
+      const distance = calculateDistance(p1, p2);
+      const labelText = `d = ${{distance.toFixed(2)}} Å`;
+
+      measurementState.shapes.push(viewer.addLine({{
+        start: p1,
+        end: p2,
+        color: "#2563eb",
+        linewidth: 2,
+      }}));
+      measurementState.labels.push(viewer.addLabel(labelText, {{
+        position: midpoint(p1, p2),
+        showBackground: true,
+        backgroundColor: "rgba(255,255,255,0.90)",
+        fontColor: "#1e3a8a",
+        fontSize: 13,
+        inFront: true,
+      }}));
+      setMeasurementStatus(
+        `${{modeDisplayName.distance}}: ${{atomDisplay(atoms[0])}} - ${{atomDisplay(atoms[1])}} | ${{labelText}}`
+      );
+    }}
+
+    function finalizeAngleMeasurement(atoms) {{
+      const p1 = pointOf(atoms[0]);
+      const p2 = pointOf(atoms[1]);
+      const p3 = pointOf(atoms[2]);
+      const angle = calculateAngle(p1, p2, p3);
+      const labelText = `∠ = ${{angle.toFixed(1)}}°`;
+
+      measurementState.shapes.push(viewer.addLine({{
+        start: p2,
+        end: p1,
+        color: "#ea580c",
+        linewidth: 2,
+      }}));
+      measurementState.shapes.push(viewer.addLine({{
+        start: p2,
+        end: p3,
+        color: "#ea580c",
+        linewidth: 2,
+      }}));
+      measurementState.labels.push(viewer.addLabel(labelText, {{
+        position: add(p2, {{ x: 0.25, y: 0.25, z: 0.25 }}),
+        showBackground: true,
+        backgroundColor: "rgba(255,255,255,0.90)",
+        fontColor: "#9a3412",
+        fontSize: 13,
+        inFront: true,
+      }}));
+      setMeasurementStatus(
+        `${{modeDisplayName.angle}}: ${{atomDisplay(atoms[0])}}-${{atomDisplay(atoms[1])}}-${{atomDisplay(atoms[2])}} | ${{labelText}}`
+      );
+    }}
+
+    function finalizeDihedralMeasurement(atoms) {{
+      const p1 = pointOf(atoms[0]);
+      const p2 = pointOf(atoms[1]);
+      const p3 = pointOf(atoms[2]);
+      const p4 = pointOf(atoms[3]);
+      const dihedral = calculateDihedral(p1, p2, p3, p4);
+      const labelText = `φ = ${{dihedral.toFixed(1)}}°`;
+
+      measurementState.shapes.push(viewer.addLine({{
+        start: p1,
+        end: p2,
+        color: "#0f766e",
+        linewidth: 2,
+      }}));
+      measurementState.shapes.push(viewer.addLine({{
+        start: p2,
+        end: p3,
+        color: "#0f766e",
+        linewidth: 2,
+      }}));
+      measurementState.shapes.push(viewer.addLine({{
+        start: p3,
+        end: p4,
+        color: "#0f766e",
+        linewidth: 2,
+      }}));
+      measurementState.labels.push(viewer.addLabel(labelText, {{
+        position: midpoint(p2, p3),
+        showBackground: true,
+        backgroundColor: "rgba(255,255,255,0.90)",
+        fontColor: "#134e4a",
+        fontSize: 13,
+        inFront: true,
+      }}));
+      setMeasurementStatus(
+        `${{modeDisplayName.dihedral}}: ${{atomDisplay(atoms[0])}}-${{atomDisplay(atoms[1])}}-${{atomDisplay(atoms[2])}}-${{atomDisplay(atoms[3])}} | ${{labelText}}`
+      );
+    }}
+
+    function finalizeMeasurement() {{
+      if (measurementState.mode === "distance") {{
+        finalizeDistanceMeasurement(measurementState.selectedAtoms);
+      }} else if (measurementState.mode === "angle") {{
+        finalizeAngleMeasurement(measurementState.selectedAtoms);
+      }} else {{
+        finalizeDihedralMeasurement(measurementState.selectedAtoms);
+      }}
+    }}
+
+    function handleMeasurementPick(atom) {{
+      if (!atom) {{
+        return;
+      }}
+      const required = modeRequirements[measurementState.mode];
+      const key = atomKey(atom);
+      if (measurementState.selectedIds.has(key)) {{
+        setMeasurementStatus(`Already selected ${{atomDisplay(atom)}}. Pick another atom.`);
+        return;
+      }}
+      if (measurementState.selectedAtoms.length === 0) {{
+        removeMeasurementGraphics();
+      }}
+
+      measurementState.selectedAtoms.push(atom);
+      measurementState.selectedIds.add(key);
+      addSelectionMarker(atom);
+
+      const selected = measurementState.selectedAtoms.length;
+      if (selected < required) {{
+        const pending = required - selected;
+        setMeasurementStatus(
+          `${{modeDisplayName[measurementState.mode]}}: selected ${{selected}}/${{required}} atom(s), ${{pending}} more to go.`
+        );
+        viewer.render();
+        return;
+      }}
+
+      finalizeMeasurement();
+      clearSelectionState();
+      viewer.render();
+    }}
 
     let manualLabels = [];
     function clearManualLabels() {{
@@ -476,6 +842,9 @@ def _build_viewer_html(
     }} else {{
       hoverStatus.style.display = "none";
     }}
+    viewer.setClickable({{}}, true, function(atom) {{
+      handleMeasurementPick(atom);
+    }});
 
     representationSelect.addEventListener("change", applyRepresentation);
     surfaceToggle.addEventListener("change", applyRepresentation);
@@ -500,8 +869,14 @@ def _build_viewer_html(
       link.click();
       link.remove();
     }});
+    distanceButton.addEventListener("click", () => startMeasurementMode("distance"));
+    angleButton.addEventListener("click", () => startMeasurementMode("angle"));
+    dihedralButton.addEventListener("click", () => startMeasurementMode("dihedral"));
+    clearMeasurementButton.addEventListener("click", clearMeasurements);
 
     hoverStatus.textContent = "Hover (and click) an atom to inspect element and coordinates";
+    refreshModeButtons();
+    setMeasurementStatus(modeInstruction[measurementState.mode]);
     applyRepresentation();
     viewer.zoomTo();
     viewer.render();
