@@ -157,7 +157,10 @@ def main() -> None:
         raise ValueError(
             "RDKIT_MCP_TRANSPORT must be one of: sse, streamable-http, stdio."
         )
-    mcp.run(transport=transport)
+    try:
+        mcp.run(transport=transport)
+    except KeyboardInterrupt:
+        logger.info("Received interrupt signal, shutting down gracefully.")
 
 
 if __name__ == "__main__":

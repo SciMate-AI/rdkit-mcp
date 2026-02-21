@@ -84,3 +84,14 @@ def test_main_rejects_invalid_transport(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setenv("RDKIT_MCP_TRANSPORT", "invalid")
     with pytest.raises(ValueError, match="RDKIT_MCP_TRANSPORT"):
         server_module.main()
+
+
+def test_main_ignores_keyboard_interrupt_on_shutdown(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(server_module, "VIEWER_DIR", tmp_path.resolve())
+    monkeypatch.setenv("RDKIT_MCP_TRANSPORT", "streamable-http")
+
+    def fake_run(*, transport: str) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(server_module.mcp, "run", fake_run)
+    server_module.main()
